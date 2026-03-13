@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Energy Bill Analyzer</title>
+
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+
+<style>
+body {
+  background:#0d1117;
+  color:#e6edf3;
+  font-family:system-ui;
+}
+
+#dropzone {
+  border:2px dashed #30363d;
+  border-radius:12px;
+  padding:60px;
+  text-align:center;
+  margin:40px auto;
+  max-width:900px;
+  cursor:pointer;
+  transition:0.2s;
+}
+
+#dropzone.drag {
+  border-color:#00d4ff;
+  background:#161b22;
+}
+
+.stat-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+  gap:16px;
+  margin-bottom:30px;
+}
+
+.stat-card {
+  background:#161b22;
+  padding:20px;
+  border-radius:10px;
+  text-align:center;
+}
+
+.stat-value {
+  font-size:28px;
+  font-weight:700;
+}
+
+.chart {
+  background:#161b22;
+  padding:20px;
+  border-radius:10px;
+  margin-bottom:30px;
+}
+
+table {
+  width:100%;
+}
+
+thead {
+  background:#161b22;
+}
+
+tbody tr:nth-child(even) {
+  background:#0f141a;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<h2 class="mt-4">Energy Bill Analyzer</h2>
+
+<div id="dropzone">
+Drop PDF bills here or click to upload
+<input type="file" id="fileInput" multiple accept="application/pdf" hidden>
+</div>
+
+<div id="dashboard" style="display:none">
+
+<div class="stat-grid">
+<div class="stat-card">
+<div>Total Usage</div>
+<div class="stat-value" id="totalKwh">0</div>
+</div>
+
+<div class="stat-card">
+<div>Avg Daily</div>
+<div class="stat-value" id="avgDaily">0</div>
+</div>
+
+<div class="stat-card">
+<div>Solar Rec</div>
+<div class="stat-value" id="solarRec">0</div>
+</div>
+
+<div class="stat-card">
+<div>Battery Rec</div>
+<div class="stat-value" id="batteryRec">0</div>
+</div>
+
+<div class="stat-card">
+<div>Total Spend</div>
+<div class="stat-value" id="totalCost">0</div>
+</div>
+</div>
+
+<div class="chart">
+<h5>Monthly Usage</h5>
+<div id="usageChart"></div>
+</div>
+
+<div class="chart">
+<h5>Daily Average Trend</h5>
+<div id="dailyChart"></div>
+</div>
+
+<h5>Bill Details</h5>
+
+<table class="table table-dark table-striped">
+<thead>
+<tr>
+<th>Date</th>
+<th>Peak</th>
+<th>Off-Peak</th>
+<th>Total</th>
+<th>Demand</th>
+<th>Avg Daily</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody id="tableBody"></tbody>
+</table>
+
+</div>
+</div>
+
+<script>
+
+const pdfjsLib = window['pdfjs-dist/build/pdf']
+pdfjsLib.GlobalWorkerOptions.workerSrc =
+'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'
+
+const dropzone = document.getElementById('dropzone')
+const fileInput = document.getElementById('fileInput')
+
+let bills = []
+
+dropzone.onclick = () => fileInput.click()
+
+dropzone.addEventListener('dragover', e=>{
+e.preventDefault()
+dropzone.classList.add('drag')
+})
+
+dropzone.addEventListener('dragleave',()=>{
+dropzone.classList.remove('drag')
+})
+
+dropzone.addEventListener('drop', e=>{
+e.preventDefault()
+dropzone.classList.remove('drag')
+handleFiles(e.dataTransfer.files)
+})
+
+fileInput.addEventListener('change', e=>{
+handleFiles(e.target.files)
+})
+
+async function handleFiles(files){
+
+for(const file of files){
+
+const text = await extractText(file)
+const bill = parseBill(text,file.name)
+
+if(bill) bills.push(bill)
+
+}
+
+bills.sort((a,b)=>a.date.localeCompare(b.date))
+
+render()
+
+}
+
+async function extractText(file){
+
+const buf = await file.arrayBuffer()
+const pdf = await pdfjsLib.getDocument({data:buf}).promise
+
+let text=""
+
+for(let p=1;p<=pdf.numPages;p++){
+
+const page = await pdf.getPage(p)
+const content = await page.getTextContent()
+
+text += content.items.map(i=>i.str).join(" ")
+
+}
+
+return text
+
+}
+
+function parseBill(t,name){
+
+const peak = /Total\s+Peak\s+([\d,.]+)/i.exec(t)
+const off = /Total\s+Off\s+Peak\s+([\d,.]+)/i.exec(t)
+const demand = /Demand\s+([\d.]+)/i.exec(t)
+const avg = /Average\s+daily\s+usage.*?([\d.]+)/i.exec(t)
+const cost = /\$\s*([\d,.]+)\s*Total/i.exec(t)
+
+if(!peak && !off) return null
+
+const p = peak ? parseFloat(peak[1].replace(",","")) : 0
+const o = off ? parseFloat(off[1].replace(",","")) : 0
+
+return{
+date:extractDate(t,name),
+peak:p,
+off:o,
+total:p+o,
+demand:demand?parseFloat(demand[1]):0,
+avg:avg?parseFloat(avg[1]):0,
+cost:cost?parseFloat(cost[1].replace(",","")):0
+}
+
+}
+
+function extractDate(t,name){
+
+const m = /(\d{1,2}\s+\w+\s+\d{4})/.exec(t)
+
+if(m) return new Date(m[1]).toISOString().slice(0,10)
+
+return name
+
+}
+
+function stats(){
+
+let total=0
+let avg=0
+let cost=0
+
+for(const b of bills){
+
+total+=b.total
+avg+=b.avg
+cost+=b.cost
+
+}
+
+avg = avg/bills.length
+
+return{
+total,
+avg,
+solar:avg/4,
+battery:avg*1.2,
+cost
+}
+
+}
+
+function render(){
+
+document.getElementById("dashboard").style.display="block"
+
+const s = stats()
+
+document.getElementById("totalKwh").textContent = s.total.toFixed(0)+" kWh"
+document.getElementById("avgDaily").textContent = s.avg.toFixed(1)+" kWh"
+document.getElementById("solarRec").textContent = s.solar.toFixed(1)+" kW"
+document.getElementById("batteryRec").textContent = s.battery.toFixed(1)+" kWh"
+document.getElementById("totalCost").textContent = "$"+s.cost.toFixed(2)
+
+renderTable()
+renderCharts()
+
+}
+
+function renderTable(){
+
+const body = document.getElementById("tableBody")
+body.innerHTML=""
+
+for(const b of bills.reverse()){
+
+const tr=document.createElement("tr")
+
+tr.innerHTML=`
+<td>${b.date}</td>
+<td>${b.peak}</td>
+<td>${b.off}</td>
+<td>${b.total}</td>
+<td>${b.demand}</td>
+<td>${b.avg}</td>
+<td>$${b.cost}</td>
+`
+
+body.appendChild(tr)
+
+}
+
+}
+
+function renderCharts(){
+
+renderUsageChart()
+renderDailyChart()
+
+}
+
+function renderUsageChart(){
+
+const el=document.getElementById("usageChart")
+el.innerHTML=""
+
+const w=600
+const h=260
+
+const svg=d3.select(el)
+.append("svg")
+.attr("width",w)
+.attr("height",h)
+
+const x=d3.scaleBand()
+.domain(bills.map(b=>b.date))
+.range([50,w-20])
+.padding(0.2)
+
+const y=d3.scaleLinear()
+.domain([0,d3.max(bills,b=>b.total)])
+.range([h-40,20])
+
+svg.append("g")
+.attr("transform","translate(0,"+(h-40)+")")
+.call(d3.axisBottom(x))
+
+svg.append("g")
+.attr("transform","translate(50,0)")
+.call(d3.axisLeft(y))
+
+svg.selectAll("rect")
+.data(bills)
+.enter()
+.append("rect")
+.attr("x",d=>x(d.date))
+.attr("y",d=>y(d.total))
+.attr("width",x.bandwidth())
+.attr("height",d=>h-40-y(d.total))
+.attr("fill","#00d4ff")
+
+}
+
+function renderDailyChart(){
+
+const el=document.getElementById("dailyChart")
+el.innerHTML=""
+
+const w=600
+const h=260
+
+const svg=d3.select(el)
+.append("svg")
+.attr("width",w)
+.attr("height",h)
+
+const x=d3.scaleBand()
+.domain(bills.map(b=>b.date))
+.range([50,w-20])
+
+const y=d3.scaleLinear()
+.domain([0,d3.max(bills,b=>b.avg)])
+.range([h-40,20])
+
+const line=d3.line()
+.x(d=>x(d.date))
+.y(d=>y(d.avg))
+
+svg.append("path")
+.datum(bills)
+.attr("fill","none")
+.attr("stroke","#39d353")
+.attr("stroke-width",2)
+.attr("d",line)
+
+}
+
+</script>
+
+</body>
+</html>
